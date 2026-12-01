@@ -46,6 +46,7 @@ Helpful information:
 #include "card.h"
 #include "boot.h"
 #include "sdmmc.h"
+#include "xmenu-save.h"
 #include "nds/card.h"
 
 void arm7clearRAM();
@@ -70,52 +71,6 @@ extern unsigned long dsiSD;
 extern unsigned long dsiMode;
 
 #define FW_READ        0x03
-
-//---------------------------------------------------------------------------------
-void cardWriteCommand(const u8 *command) {
-//---------------------------------------------------------------------------------
-	int index;
-
-	REG_AUXSPICNTH = CARD_CR1_ENABLE | CARD_CR1_IRQ;
-
-	for (index = 0; index < 8; index++) {
-		REG_CARD_COMMAND[7-index] = command[index];
-	}
-}
-
-//---------------------------------------------------------------------------------
-void cardPolledTransfer(u32 flags, u32 *destination, u32 length, const u8 *command) {
-//---------------------------------------------------------------------------------
-	u32 data;
-	cardWriteCommand(command);
-	REG_ROMCTRL = flags;
-	u32 * target = destination + length;
-	do {
-		// Read data if available
-		if (REG_ROMCTRL & CARD_DATA_READY) {
-			data=REG_CARD_DATA_RD;
-			if (NULL != destination && destination < target)
-				*destination++ = data;
-		}
-	} while (REG_ROMCTRL & CARD_BUSY);
-}
-
-//---------------------------------------------------------------------------------
-void cardParamCommand (u8 command, u32 parameter, u32 flags, u32 *destination, u32 length) {
-//---------------------------------------------------------------------------------
-	u8 cmdData[8];
-	
-	cmdData[7] = (u8) command;
-	cmdData[6] = (u8) (parameter >> 24);
-	cmdData[5] = (u8) (parameter >> 16);
-	cmdData[4] = (u8) (parameter >>  8);
-	cmdData[3] = (u8) (parameter >>  0);
-	cmdData[2] = 0;
-	cmdData[1] = 0;
-	cmdData[0] = 0;
-
-	cardPolledTransfer(flags, destination, length, cmdData);
-}
 
 //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // Firmware stuff
@@ -327,35 +282,11 @@ void startBinary_ARM7 (void) {
 	REG_IME=0;
 	while(REG_VCOUNT!=191);
 	while(REG_VCOUNT==191);
-	// copy NDS ARM9 start address into the header, starting ARM9
+	/* Finish Slot-1 setup before releasing the next ARM9. NRIO is the
+	   DLDI interface's four-byte type in little-endian order. */
+	prepareXMenuHandoff(*(vu16*)0x02FFFF5E,
+	                    !(dsiSD && dsiMode) && _io_dldi.ioType == 0x4f49524e);
 	*((vu32*)0x02FFFE24) = TEMP_ARM9_START_ADDRESS;
-	
-	bool isXmenu = false;
-	
-	switch (*((vu16*)0x02FFFF5E)) {
-		case 0xF63D: { isXmenu = true; }break;
-		case 0x0695: { isXmenu = true; }break;
-		case 0xE4C4: { isXmenu = true; }break;
-		case 0x918C: { isXmenu = true; }break;
-	}
-	
-	if (isXmenu) {
-		*((vu8*)0x02FFFF70) = 0x91; // Special flag in ram xmenu checks. If not == 0x91 it will throw "Need udisk 1.45" error
-		
-		/* // 64/512kbit? // set before booting xmenu as well?
-		cardParamCommand (0xC1, 0x0B6B0000, 0xAF000000, NULL, 0);
-		cardParamCommand (0xC1, 0x0C200000, 0xAF000000, NULL, 0);
-		
-		// Set save type to 2Mbit?
-		cardParamCommand (0xC1, 0x0B740000, CARD_ACTIVATE | CARD_nRESET | CARD_BLK_SIZE(7) | BIT(17), NULL, 0);
-		cardParamCommand (0xC1, 0x0C330000, CARD_ACTIVATE | CARD_nRESET | CARD_BLK_SIZE(7) | BIT(17), NULL, 0);
-		
-		// 4kbit?
-		cardParamCommand (0xC1, 0x0B600000, CARD_ACTIVATE | CARD_nRESET | CARD_BLK_SIZE(7) | BIT(17), NULL, 0);
-		cardParamCommand (0xC1, 0x0C000000, CARD_ACTIVATE | CARD_nRESET | CARD_BLK_SIZE(7) | BIT(17), NULL, 0);*/
-		
-	}
-	
 	ARM9_START_FLAG = 1;
 	// Start ARM7
 	VoidFn arm7code = *(VoidFn*)(0x2FFFE34);
